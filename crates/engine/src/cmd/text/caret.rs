@@ -2,7 +2,10 @@ use super::autocorrect::undo_auto_list;
 use super::editing::{inherited_aligns, insert_text, promote_rtl_if_needed};
 use super::ime::{composition_range, model_pos, walk_backward, walk_forward};
 use super::layout::{ctx_for, fit_text_box, layout_for, pos_param};
-use super::*;
+use super::{
+    DocState, HistoryEntry, Pos, Result, Session, ShapeId, ShapeKind, TextBody, Value, bad, body_of, bool_or, ed, edit_shapes, edit_text, id_param,
+    json, ok, push_undo, str_param, xfrm_of,
+};
 
 /// A table cell's text laid out the way it is drawn, mapped into slide coordinates.
 pub(super) fn cell_on_slide(st: &DocState, id: ShapeId, row: usize, col: usize) -> Option<CellText> {
@@ -53,7 +56,7 @@ pub(crate) fn delete_dir(s: &mut Session, dir: &str) -> Result<Value> {
             ed::delete(body, a, b)
         } else {
             let other = match dir.as_str() {
-                "forward" => ed::char_move(body, a, true),
+                "forward" => ed::cluster_end(body, a),
                 _ => {
                     // Backspace at the start of an indented/bulleted paragraph outdents first.
                     if a.1 == 0
@@ -96,8 +99,8 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     let t = st.selection.text.clone().ok_or_else(|| bad("text.deleteSurrounding", "not editing text"))?;
     let body = body_of(st, &t).ok_or_else(|| bad("text.deleteSurrounding", "the text being edited is gone"))?;
     let comp = composition_range(body, st.composition.as_ref());
-    // The ranges are in the same logical coordinates `ime_surrounding` publishes: one byte for a
-    // paragraph separator and for a soft line break. A range may therefore cross paragraphs.
+    // The ranges use the logical coordinates the editor publishes: one byte for a paragraph
+    // separator and for a soft line break. A range may therefore cross paragraphs.
     let ordered = {
         let a = model_pos(body, t.anchor).ok_or_else(|| bad("text.deleteSurrounding", "the selection is not in the text"))?;
         let b = model_pos(body, t.caret).ok_or_else(|| bad("text.deleteSurrounding", "the selection is not in the text"))?;
@@ -335,7 +338,10 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
             _ => Some(sh.text.get_or_insert_with(TextBody::default)),
         };
         let Some(body) = target else { return Err(bad("text.set", "no text here (tables need `cell`)")) };
-        let keep = body.paragraphs.first().and_then(|p| p.runs.first()).map(|r| r.props.clone()).unwrap_or_default();
+        // The first run's formatting, or for text that is still empty the formatting its end
+        // mark holds (format.* before any text lands there), so a size set before text.set survives.
+        let keep =
+            body.paragraphs.first().map(|p| p.runs.first().map(|r| r.props.clone()).unwrap_or_else(|| p.end_props.clone())).unwrap_or_default();
         let levels: Vec<(u8, deckcraft_model::text::ParaProps)> = body.paragraphs.iter().map(|p| (p.level, p.props.clone())).collect();
         let mut nb = TextBody::from_text(&text);
         for (i, para) in nb.paragraphs.iter_mut().enumerate() {
@@ -350,6 +356,11 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
             for r in &mut para.runs {
                 r.props = keep.clone();
             }
+            // The end mark keeps it too, so an empty `text` (no runs) carries the formatting to
+            // the text set next.
+            para.end_props = keep.clone();
+            // A run emptied by stripping leading tabs would shadow the end mark for the text typed next.
+            para.normalize();
         }
         body.paragraphs = nb.paragraphs;
         Ok(())
