@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Chart, ChartType, Result, RunKind, Session, Shape, ShapeKind, Value, Xfrm, add_shape, bad, bool_param, color_value, edit_shapes, json,
+    rect_param, str_param,
+};
 
 pub fn chart_type(name: &str) -> ChartType {
     match name.to_ascii_lowercase().replace(['-', '_', ' '], "").as_str() {
@@ -78,6 +81,9 @@ pub(super) fn chart_type_cmd(s: &mut Session, p: &Value) -> Result<Value> {
                 || c.series.len() == 1 && c.vary_colors;
         if matches!(k, ChartType::Waterfall | ChartType::Histogram | ChartType::Pareto | ChartType::BoxWhisker) {
             c.gridlines = true;
+            if matches!(c.gridlines_line.as_ref().and_then(|l| l.fill.as_ref()), Some(deckcraft_model::style::Fill::None)) {
+                c.gridlines_line = None;
+            }
         }
         c.raw = None;
         Ok(())
@@ -187,6 +193,7 @@ pub(super) fn chart_options(s: &mut Session, p: &Value) -> Result<Value> {
     with_chart(s, p, "chart.options", |c| {
         if let Some(t) = &text_color {
             c.text_color = t.clone();
+            c.legend_entries.iter_mut().for_each(|e| e.color = None);
         }
         apply_bin_options(c, bin_count, bin_size);
         apply_subtotals_and_bars(c, p, subtotals.as_deref());
@@ -208,6 +215,9 @@ pub(super) fn chart_options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(v) = bool_param(p, "gridlines") {
             c.gridlines = v;
+            if v && matches!(c.gridlines_line.as_ref().and_then(|l| l.fill.as_ref()), Some(deckcraft_model::style::Fill::None)) {
+                c.gridlines_line = None;
+            }
         }
         if let Some(v) = str_param(p, "palette") {
             c.palette = v.to_string();
